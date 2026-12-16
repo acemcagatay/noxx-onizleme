@@ -2,8 +2,8 @@
 const q = (s, r = document) => r.querySelector(s), all = (s, r = document) => [...r.querySelectorAll(s)];
 const root = document.documentElement, quiet = root.classList.contains('quiet');
 const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
-const smooth = t => t * t * (3 - 2 * t);
 const mobile = () => innerWidth <= 900;
+const smooth = t => t * t * (3 - 2 * t);
 const progress = el => { const r = el.getBoundingClientRect(); return clamp(-r.top / (r.height - innerHeight || 1)); };
 
 /* menü, animasyon */
@@ -69,15 +69,87 @@ cards.forEach((c, i) => c.addEventListener('click', e => {
 }));
 addEventListener('resize', place); place();
 
-/* tünel */
-const tunnel = q('.tunnel'), works = all('.work'), count = q('.count'), N = works.length, D = 950;
-const goTo = (i, behavior = 'smooth') => {
-  if (quiet) return works[i].scrollIntoView({ behavior: 'auto' });
-  scrollTo({ top: tunnel.offsetTop + (tunnel.offsetHeight - innerHeight) * i / (N - 1), behavior });
+/* işler: animasyonlu görünüm ya da süzülebilir liste */
+const folio = q('#isler'), works = all('.work'), filters = all('[data-filter]'), views = all('[data-view]'), count = q('.count'), N = works.length, D = 950;
+const isTunnel = () => folio.classList.contains('tunnel');
+const cur = new Map();
+let at = 0, skipUntil = 0;
+const jump = top => { skipUntil = performance.now() + 250; scrollTo({ top, behavior: 'instant' }); };
+const draw = pos => {
+  works.forEach((w, i) => {
+    const rel = (pos - i) * D, far = clamp(-rel / D), side = i % 2 ? 1 : -1;
+    const o = rel > 0 ? clamp(1 - rel / 620) : clamp(1 - (-rel - D * .8) / D);
+    const x = side * innerWidth * (mobile() ? .5 : .4) * far - side * Math.max(rel, 0) * .9;
+    w.style.transform = `translate3d(${x}px,0,${rel}px) rotateY(${-side * 28 * far}deg)`;
+    w.style.opacity = o; w.style.visibility = o < .01 ? 'hidden' : 'visible'; w.style.zIndex = N - i;
+    q('.info', w).style.opacity = clamp(1 - Math.abs(rel) / 420);
+    const on = Math.abs(rel) < 300;
+    if (on !== w.classList.contains('on')) { w.classList.toggle('on', on); const v = q('video', w); if (v) on ? v.play().catch(() => {}) : v.pause(); }
+  });
+  count.textContent = `${Math.round(pos) + 1} / ${N}`;
 };
-const fromHash = () => { const i = works.findIndex(w => '#' + w.id === location.hash); if (i >= 0) goTo(i, 'instant'); };
+/* yukarı dönerken tünel tek ekrana iner: geriye doğru oynamaz, görüntü yerinden oynamaz */
+const setFlat = flat => {
+  if (folio.classList.contains('flat') === flat) return;
+  const r = folio.getBoundingClientRect(), y = scrollY;
+  folio.classList.toggle('flat', flat);
+  if (flat) draw(Math.round(at)); else cur.delete(folio);
+  if (r.top < 0) jump(flat && r.bottom > innerHeight ? y + r.top : y - (r.height - folio.offsetHeight));
+};
+let lastY = scrollY, up = 0;
+addEventListener('scroll', () => {
+  const dy = scrollY - lastY; lastY = scrollY;
+  if (!isTunnel() || performance.now() < skipUntil) { up = 0; return; }
+  up = dy < 0 ? up - dy : 0;
+  const top = folio.getBoundingClientRect().top;
+  if (up > 24 && top < -4) { setFlat(true); lastY = scrollY; up = 0; }
+  else if (top >= innerHeight || (dy > 0 && top > innerHeight * .6)) setFlat(false);
+}, { passive: true });
+
+const setFilter = f => {
+  filters.forEach(b => b.setAttribute('aria-pressed', b.dataset.filter === f));
+  works.forEach(w => { w.hidden = f !== 'tumu' && !w.dataset.cat.split(' ').includes(f); });
+};
+const setView = v => {
+  folio.classList.remove('flat'); cur.delete(folio);
+  folio.classList.toggle('tunnel', v === 'sahne' && !quiet);
+  views.forEach(b => b.setAttribute('aria-pressed', b.dataset.view === v));
+  works.forEach(w => { w.removeAttribute('style'); w.classList.remove('on'); q('.info', w).removeAttribute('style'); q('video', w)?.pause(); });
+  setFilter('tumu');
+};
+filters.forEach(b => b.onclick = () => setFilter(b.dataset.filter));
+let saved; try { saved = localStorage.getItem('noxx:view'); } catch {}
+setView(quiet || saved === 'liste' ? 'liste' : 'sahne');
+views.forEach(b => b.onclick = () => { try { localStorage.setItem('noxx:view', b.dataset.view); } catch {} setView(b.dataset.view); jump(folio.offsetTop - (isTunnel() ? 0 : 68)); });
+
+const goTo = i => {
+  if (!isTunnel()) { setFilter('tumu'); return works[i].scrollIntoView({ behavior: 'instant' }); }
+  setFlat(false); jump(folio.offsetTop + (folio.offsetHeight - innerHeight) * i / (N - 1));
+};
+const fromHash = () => { const i = works.findIndex(w => '#' + w.id === location.hash); if (i >= 0) goTo(i); };
 addEventListener('hashchange', fromHash); addEventListener('load', fromHash);
-works.forEach((w, i) => w.addEventListener('focusin', () => { if (!w.classList.contains('on')) goTo(i, 'instant'); }));
+works.forEach((w, i) => w.addEventListener('focusin', () => { if (isTunnel() && !w.classList.contains('on')) goTo(i); }));
+/* menü bağlantıları: tünel, kaydırma başlamadan doğru boya getirilir */
+document.addEventListener('click', e => {
+  const a = e.target.closest('a[href^="#"]'); if (!a || !isTunnel()) return;
+  const t = q(a.getAttribute('href')); if (!t) return;
+  if (t === folio) { e.preventDefault(); setFlat(false); jump(folio.offsetTop); history.pushState(null, '', '#isler'); }
+  else if (folio.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_PRECEDING) { if (folio.getBoundingClientRect().top < 0) setFlat(true); }
+  else setFlat(false);
+}, true);
+
+/* liste: fareyle üstüne gelince; dokunmatik ekranda ekrana girince oynar */
+if (!quiet) {
+  const hover = matchMedia('(hover: hover)').matches;
+  const inView = new IntersectionObserver(es => es.forEach(e => { if (isTunnel()) return; e.isIntersecting ? e.target.play().catch(() => {}) : e.target.pause(); }), { threshold: .75 });
+  works.forEach(w => {
+    const v = q('video', w); if (!v) return;
+    if (!hover) return inView.observe(v);
+    const b = v.closest('button');
+    ['pointerenter', 'focus'].forEach(t => b.addEventListener(t, () => { if (!isTunnel()) v.play().catch(() => {}); }));
+    ['pointerleave', 'blur'].forEach(t => b.addEventListener(t, () => { if (!isTunnel()) v.pause(); }));
+  });
+}
 
 /* paylaşım ve e-posta konusu */
 all('.share').forEach(b => b.onclick = async () => {
@@ -112,7 +184,6 @@ const dust = t => {
   }
 };
 
-const cur = new Map();
 const ease = el => { const p = progress(el), c = cur.has(el) ? cur.get(el) : p, n = c + (p - c) * .12; cur.set(el, Math.abs(p - n) < .0005 ? p : n); return cur.get(el); };
 const near = el => { const r = el.getBoundingClientRect(); return r.bottom > -200 && r.top < innerHeight + 200; };
 
@@ -122,20 +193,10 @@ const frame = t => {
     bg.style.setProperty('--mx', `${px * -22}px`); bg.style.setProperty('--my', `${py * -16}px`);
     bg.style.setProperty('--s', 1.03 + clamp(scrollY / innerHeight) * .18);
   }
-  if (near(tunnel)) {
-    const f = ease(tunnel) * (N - 1), i0 = Math.floor(f);
-    const at = i0 + smooth(clamp((f - i0 - .18) / .64));
-    works.forEach((w, i) => {
-      const rel = (at - i) * D, far = clamp(-rel / D), side = i % 2 ? 1 : -1;
-      const o = rel > 0 ? clamp(1 - rel / 620) : clamp(1 - (-rel - D * .8) / D);
-      const x = side * innerWidth * (mobile() ? .5 : .4) * far - side * Math.max(rel, 0) * .9;
-      w.style.transform = `translate3d(${x}px,0,${rel}px) rotateY(${-side * 28 * far}deg)`;
-      w.style.opacity = o; w.style.visibility = o < .01 ? 'hidden' : 'visible'; w.style.zIndex = N - i;
-      q('.info', w).style.opacity = clamp(1 - Math.abs(rel) / 420);
-      const on = Math.abs(rel) < 300;
-      if (on !== w.classList.contains('on')) { w.classList.toggle('on', on); const v = q('video', w); if (v) on ? v.play().catch(() => {}) : v.pause(); }
-    });
-    count.textContent = `${Math.round(at) + 1} / ${N}`;
+  if (isTunnel() && !folio.classList.contains('flat') && near(folio)) {
+    const f = ease(folio) * (N - 1), i0 = Math.floor(f);
+    at = i0 + smooth(clamp((f - i0 - .18) / .64));
+    draw(at);
   }
   requestAnimationFrame(frame);
 };
